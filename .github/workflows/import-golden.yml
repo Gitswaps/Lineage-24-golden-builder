@@ -26,26 +26,23 @@ jobs:
             echo "=== Traitement de $REPO_NAME ==="
             gh repo create "Gitswaps/$REPO_NAME" --public || true
 
-            # Si la branche exacte échoue, cloner la branche par défaut du dépôt source
-            if ! git clone --branch "$SOURCE_BRANCH" --single-branch "https://github.com{SOURCE_REPO}.git" "$REPO_NAME"; then
+            SRC_URL="https://github.com{SOURCE_REPO}.git"
+            DEST_URL="https://x-access-token:${GH_TOKEN}@https://github.com{REPO_NAME}.git"
+
+            if ! git clone --branch "$SOURCE_BRANCH" --single-branch "$SRC_URL" "$REPO_NAME"; then
               echo "Branche $SOURCE_BRANCH introuvable, clonage de la branche par défaut..."
-              git clone --depth=1 "https://github.com{SOURCE_REPO}.git" "$REPO_NAME"
+              git clone --depth=1 "$SRC_URL" "$REPO_NAME"
             fi
 
             cd "$REPO_NAME"
             git checkout -B lineage-24.0
-            git remote set-url origin "https://x-access-token:${GH_TOKEN}@https://github.com{REPO_NAME}.git"
+            git remote set-url origin "$DEST_URL"
             git push -u origin lineage-24.0 --force
             cd ..
           }
 
-          # 1. Device tree complet (Base LineageOS 15.1 / Android 8.1)
           import_repo "android_device_samsung_golden" "oguzbakir/android_device_samsung_golden" "lineage-15.1"
-
-          # 2. Noyau Linux Samsung Golden
           import_repo "android_kernel_samsung_golden" "andi34/android_kernel_samsung_golden" "kk4.4"
-
-          # 3. Fichiers propriétaires (Vendor blobs)
           import_repo "android_vendor_samsung_golden" "Eskuero/android_vendor_samsung_golden" "cm-10.2"
 
       - name: 2. Générer local_manifests/golden.xml automatiquement
