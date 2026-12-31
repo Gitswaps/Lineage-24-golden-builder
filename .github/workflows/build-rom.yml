@@ -60,6 +60,8 @@ jobs:
         run: |
           export PATH=~/bin:$PATH
           export XDG_CACHE_HOME=/mnt/lineage/cache
+          export GIT_HTTP_LOW_SPEED_LIMIT=1000
+          export GIT_HTTP_LOW_SPEED_TIME=60
           git config --global user.name "Gitswaps"
           git config --global user.email "gitswaps@users.noreply.github.com"
           git lfs install
@@ -67,7 +69,39 @@ jobs:
           repo init -u "https://github.com/LineageOS/android.git" -b lineage-24.0 -g "default,-darwin,-mips" --depth=1 --git-lfs --no-clone-bundle
           mkdir -p .repo/local_manifests
           cp "${GITHUB_WORKSPACE}/local_manifests/golden.xml" .repo/local_manifests/
-          repo sync -c -j8 --optimized-fetch --force-sync --no-clone-bundle --no-tags
+
+          (while true; do
+            sleep 60
+            echo "=== [SYNC-MON $(date +%H:%M:%S)] ==="
+            df -h / /mnt | sed 's/^/  /'
+            free -h | sed 's/^/  /'
+          done) &
+          MON_PID=$!
+          trap "kill $MON_PID 2>/dev/null || true" EXIT
+
+          repo sync -c -j4 --fail-fast --optimized-fetch --force-sync --no-clone-bundle --no-tags &
+          REPO_PID=$!
+          while kill -0 "$REPO_PID" 2>/dev/null; do
+            sleep 15
+            kill -0 "$REPO_PID" 2>/dev/null || break
+            FREE_MNT_MB=$(df -m /mnt | awk 'NR==2 {print $4}')
+            FREE_ROOT_MB=$(df -m / | awk 'NR==2 {print $4}')
+            if [ "${FREE_MNT_MB:-99999}" -lt 3072 ] || [ "${FREE_ROOT_MB:-99999}" -lt 2048 ]; then
+              echo "[ABORT] Espace disque critique (/ : ${FREE_ROOT_MB}M, /mnt : ${FREE_MNT_MB}M) - arret propre de repo sync"
+              kill -TERM "$REPO_PID" 2>/dev/null || true
+              sleep 5
+              kill -KILL "$REPO_PID" 2>/dev/null || true
+              exit 1
+            fi
+          done
+
+          SYNC_EC=0
+          wait "$REPO_PID" || SYNC_EC=$?
+          kill "$MON_PID" 2>/dev/null || true
+          if [ "$SYNC_EC" -ne 0 ]; then
+            echo "[ERROR] repo sync a echoue (code $SYNC_EC)"
+            exit "$SYNC_EC"
+          fi
 
           rm -rf \
             .repo/project-objects .repo/projects \
