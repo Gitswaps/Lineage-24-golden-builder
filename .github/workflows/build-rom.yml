@@ -183,6 +183,10 @@ jobs:
           export SELINUX_IGNORE_NEVERALLOWS=true
           echo "Using BUILD_TMP=$BUILD_TMP (CPU cores: $(nproc))"
 
+          echo "=== Retrait de audio.a2dp.default (module APEX incompatible Android 13) ==="
+          grep -rnFw --include='*.mk' 'audio.a2dp.default' device/ vendor/ 2>/dev/null || true
+          find device/samsung vendor/samsung -name '*.mk' -exec sed -i 's/\baudio\.a2dp\.default\b//g' {} + 2>/dev/null || true
+
           source build/envsetup.sh
           breakfast golden userdebug
 
@@ -300,6 +304,22 @@ jobs:
               df -h / /mnt
               du -sh out/* out/target/product/golden/* 2>/dev/null | sort -hr | head -n 15 || true
               FIXED=1
+            fi
+
+            if [ $FIXED -eq 0 ] && grep -q "platform_availability_check.mk" "$LOG_FILE"; then
+              OFFENDING=$(awk '/Offending entries:/{flag=1;next} /In file included from|error:/{flag=0} flag{print}' "$LOG_FILE" | cut -d: -f1 | tr -d ' \t\r' | grep -E '^[a-zA-Z0-9._-]+$' | sort -u || true)
+              for MOD in $OFFENDING; do
+                MOD_ESC=$(printf '%s' "$MOD" | sed 's/[.[\*^$]/\\&/g')
+                echo "[AUTO-HEAL] Retrait du module non-APEX : $MOD"
+                grep -rnFw --include='*.mk' "$MOD" device/ vendor/ 2>/dev/null | head -n 10 || true
+                HITS=$(grep -rlFw --include='*.mk' "$MOD" device/ vendor/ 2>/dev/null || true)
+                if [ -n "$HITS" ]; then
+                  while IFS= read -r F; do
+                    [ -f "$F" ] && sed -i "s/\b${MOD_ESC}\b//g" "$F"
+                  done <<< "$HITS"
+                  FIXED=1
+                fi
+              done
             fi
 
             if [ $FIXED -eq 0 ]; then
