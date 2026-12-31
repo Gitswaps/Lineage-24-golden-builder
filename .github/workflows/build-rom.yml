@@ -1,4 +1,4 @@
-name: Build LineageOS 24.0 GT-I8190
+name: Build LineageOS 20.0 GT-I8190
 
 on:
   workflow_dispatch:
@@ -41,13 +41,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential curl erofs-utils flex \
-            git git-lfs gperf kmod libdw-dev libelf-dev \
-            libgnutls28-dev libncurses-dev libncurses6 \
-            libxml2 libxml2-utils lz4 pngcrush protobuf-compiler \
-            python-is-python3 python3-protobuf rsync schedtool \
-            squashfs-tools xsltproc xxd zip zlib1g-dev \
-            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+            bc bison build-essential curl flex git git-lfs gperf \
+            libncurses-dev libncurses6 libxml2 libxml2-utils lz4 \
+            pngcrush rsync schedtool squashfs-tools xsltproc zip \
+            zlib1g-dev python-is-python3 gcc-arm-linux-gnueabi \
+            binutils-arm-linux-gnueabi
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
           sudo ln -sf /usr/lib/x86_64-linux-gnu/libncurses.so.6 /usr/lib/x86_64-linux-gnu/libncurses.so.5
@@ -56,7 +54,7 @@ jobs:
           curl -fsSL "https://storage.googleapis.com/git-repo-downloads/repo" -o ~/bin/repo
           chmod a+x ~/bin/repo
 
-      - name: Sync LineageOS 24.0 sources and balance storage across / and /mnt
+      - name: Sync LineageOS 20.0 sources and balance storage across / and /mnt
         run: |
           export PATH=~/bin:$PATH
           export XDG_CACHE_HOME=/mnt/lineage/cache
@@ -66,7 +64,7 @@ jobs:
           git config --global user.email "gitswaps@users.noreply.github.com"
           git lfs install
           cd /tmp/lineage
-          repo init -u "https://github.com/LineageOS/android.git" -b lineage-24.0 -g "default,-darwin,-mips" --depth=1 --git-lfs --no-clone-bundle
+          repo init -u "https://github.com/LineageOS/android.git" -b lineage-20.0 -g "default,-darwin,-mips" --depth=1 --git-lfs --no-clone-bundle
           mkdir -p .repo/local_manifests
           cp "${GITHUB_WORKSPACE}/local_manifests/golden.xml" .repo/local_manifests/
 
@@ -124,7 +122,6 @@ jobs:
           echo "=== Cleanup unused Clang toolchains ==="
           du -sh prebuilts/clang/host/linux-x86/clang-* 2>/dev/null || true
           ACTIVE_CLANG=$(grep -rhoE 'clang-[0-9a-zA-Z._-]+' build/ frameworks/rs/ device/ vendor/ kernel/ 2>/dev/null | sort -u || true)
-          echo "Active clang refs: $ACTIVE_CLANG"
           for D in prebuilts/clang/host/linux-x86/clang-*; do
             [ -d "$D" ] || continue
             B=$(basename "$D")
@@ -165,7 +162,7 @@ jobs:
           df -h / /mnt
           du -sh /mnt/lineage/* 2>/dev/null | sort -hr | head -n 15
 
-      - name: Compile LineageOS 24.0 with Auto-Heal & Rescue OTA
+      - name: Compile LineageOS 20.0 with Auto-Heal & Rescue OTA
         run: |
           cd /tmp/lineage
           ROOT_FREE_GB=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
@@ -180,7 +177,6 @@ jobs:
           export _JAVA_OPTIONS="-Xmx3g -Djava.io.tmpdir=$BUILD_TMP"
           export MAKEFLAGS="-j3"
           export USE_CCACHE=0
-          export SOONG_INCREMENTAL_ANALYSIS=false
           export GOGC=50
           export WITH_TIDY=false
           export DISABLE_ARTIFACT_PATH_REQUIREMENTS=true
@@ -253,12 +249,16 @@ jobs:
                     "${BUILD_TMP:?}"/* /mnt/lineage/tmp/* /mnt/lineage/cache/* 2>/dev/null || true
                   df -h / /mnt
                   DATE_TAG=$(date +%Y%m%d)
-                  OUT_ZIP="out/target/product/golden/lineage-24.0-${DATE_TAG}-UNOFFICIAL-golden.zip"
+                  OUT_ZIP="out/target/product/golden/lineage-20.0-${DATE_TAG}-UNOFFICIAL-golden.zip"
                   KEY_PATH="build/make/target/product/security/testkey"
                   mkdir -p /tmp/ota-tmp
                   export TMPDIR=/tmp/ota-tmp
                   export _JAVA_OPTIONS="-Xmx3g -Djava.io.tmpdir=/tmp/ota-tmp"
-                  JDK_DIR=$(ls -d "$PWD"/prebuilts/jdk/jdk*/linux-x86 2>/dev/null | sort -V | tail -n 1 || true)
+                  if [ -d "$PWD/prebuilts/jdk/jdk11/linux-x86" ]; then
+                    JDK_DIR="$PWD/prebuilts/jdk/jdk11/linux-x86"
+                  else
+                    JDK_DIR=$(ls -d "$PWD"/prebuilts/jdk/jdk*/linux-x86 2>/dev/null | sort -V | tail -n 1 || true)
+                  fi
                   if [ -n "$JDK_DIR" ]; then
                     export JAVA_HOME="$JDK_DIR"
                     export PATH="$PWD/out/host/linux-x86/bin:$JDK_DIR/bin:$PATH"
@@ -380,8 +380,8 @@ jobs:
       - name: Publish ROM ZIP to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lineage-24.0-golden-${{ github.run_number }}
-          name: LineageOS 24.0 golden (#${{ github.run_number }})
+          tag_name: lineage-20.0-golden-${{ github.run_number }}
+          name: LineageOS 20.0 golden (#${{ github.run_number }})
           fail_on_unmatched_files: true
           files: |
             /tmp/lineage/out/target/product/golden/lineage-*.zip
