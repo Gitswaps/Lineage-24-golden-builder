@@ -187,6 +187,27 @@ jobs:
           grep -rnFw --include='*.mk' 'audio.a2dp.default' device/ vendor/ 2>/dev/null || true
           find device/samsung vendor/samsung -name '*.mk' -exec sed -i 's/\baudio\.a2dp\.default\b//g' {} + 2>/dev/null || true
 
+          echo "=== Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
+          grep -rnE 'DEVICE_(MANIFEST|MATRIX|FRAMEWORK_COMPATIBILITY_MATRIX)_FILE|manifest\.xml' device/samsung/ --include='*.mk' 2>/dev/null || true
+          find device/samsung -maxdepth 4 \( -name '*manifest*.xml' -o -name '*compatibility_matrix*.xml' \) 2>/dev/null || true
+          REAL_MANIFEST=$(find device/samsung -name 'manifest.xml' 2>/dev/null | head -n 1 || true)
+          for MK in $(find device/samsung -name 'BoardConfig*.mk' 2>/dev/null); do
+            MK_DIR=$(dirname "$MK")
+            TARGET_M="$REAL_MANIFEST"
+            [ -f "${MK_DIR}/manifest.xml" ] && TARGET_M="${MK_DIR}/manifest.xml"
+            if [ -n "$TARGET_M" ]; then
+              sed -i "s|\$(LOCAL_PATH)/manifest\.xml|${TARGET_M}|g" "$MK"
+              sed -i "s|build/make/target/board/manifest\.xml|${TARGET_M}|g" "$MK"
+              sed -i "s|:= *manifest\.xml|:= ${TARGET_M}|g; s|+= *manifest\.xml|+= ${TARGET_M}|g" "$MK"
+            fi
+          done
+          if [ -z "$REAL_MANIFEST" ]; then
+            echo "[FIX] Aucun manifest.xml trouve dans device/samsung/ : neutralisation de la reference cassee"
+            find device/samsung -name 'BoardConfig*.mk' -exec sed -i '/manifest\.xml/s/^/# [AUTO-FIX] /' {} + 2>/dev/null || true
+          fi
+          echo "=== Apres correction manifest.xml ==="
+          grep -rnE 'DEVICE_MANIFEST_FILE|manifest\.xml' device/samsung/ --include='BoardConfig*.mk' 2>/dev/null || true
+
           source build/envsetup.sh
           breakfast golden userdebug
 
@@ -363,9 +384,10 @@ jobs:
             fi
 
             if [ $FIXED -eq 0 ]; then
-              MISSING_TARGETS=$(grep -oP "ninja: error: '[^']+', needed by '[^']+', missing" "$LOG_FILE" | sed -E "s/ninja: error: '([^']+)'.*/\1/" | sort -u || true)
+              MISSING_TARGETS=$(grep -oP "ninja: (?:error: )?'[^']+', needed by '[^']+', missing" "$LOG_FILE" | sed -E "s/ninja: (error: )?'([^']+)'.*/\2/" | sort -u || true)
               for M in $MISSING_TARGETS; do
                 BASENAME=$(basename "$M")
+                [ "$BASENAME" = "manifest.xml" ] && continue
                 echo "[AUTO-HEAL] Retrait de la cible manquante : $BASENAME ($M)"
                 grep -rl "$BASENAME" device/samsung/ vendor/samsung/ 2>/dev/null | xargs -r sed -i "/$BASENAME/d"
                 FIXED=1
