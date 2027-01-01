@@ -191,7 +191,7 @@ jobs:
           grep -rnE 'DEVICE_(MANIFEST|MATRIX|FRAMEWORK_COMPATIBILITY_MATRIX)_FILE|manifest\.xml' device/samsung/ --include='*.mk' 2>/dev/null || true
           find device/samsung -maxdepth 4 \( -name '*manifest*.xml' -o -name '*compatibility_matrix*.xml' \) 2>/dev/null || true
           REAL_MANIFEST=$(find device/samsung -name 'manifest.xml' 2>/dev/null | head -n 1 || true)
-          for MK in $(find device/samsung -name 'BoardConfig*.mk' 2>/dev/null); do
+          for MK in $(grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null || true); do
             MK_DIR=$(dirname "$MK")
             TARGET_M="$REAL_MANIFEST"
             [ -f "${MK_DIR}/manifest.xml" ] && TARGET_M="${MK_DIR}/manifest.xml"
@@ -203,10 +203,10 @@ jobs:
           done
           if [ -z "$REAL_MANIFEST" ]; then
             echo "[FIX] Aucun manifest.xml trouve dans device/samsung/ : neutralisation de la reference cassee"
-            find device/samsung -name 'BoardConfig*.mk' -exec sed -i '/manifest\.xml/s/^/# [AUTO-FIX] /' {} + 2>/dev/null || true
+            grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null | xargs -r sed -i '/manifest\.xml/s/^/# [AUTO-FIX] /' || true
           fi
           echo "=== Apres correction manifest.xml ==="
-          grep -rnE 'DEVICE_MANIFEST_FILE|manifest\.xml' device/samsung/ --include='BoardConfig*.mk' 2>/dev/null || true
+          grep -rnE 'DEVICE_MANIFEST_FILE' device/samsung/ --include='*.mk' 2>/dev/null || true
 
           source build/envsetup.sh
           breakfast golden userdebug
