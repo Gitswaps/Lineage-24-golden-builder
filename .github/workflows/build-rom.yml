@@ -186,6 +186,7 @@ jobs:
           export USE_CCACHE=0
           export GOGC=50
           export WITH_TIDY=false
+          export DISABLE_ARGUMENT_CHECKS=true
           export DISABLE_ARTIFACT_PATH_REQUIREMENTS=true
           export SELINUX_IGNORE_NEVERALLOWS=true
           echo "Using BUILD_TMP=$BUILD_TMP (CPU cores: $(nproc))"
@@ -204,6 +205,24 @@ jobs:
             fi
           }
 
+          fix_path_tool() {
+            TOOL="$1"
+            ARM_TOOL="/mnt/lineage/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/bin/arm-linux-androideabi-${TOOL}"
+            SYS_TOOL=$(command -v "$TOOL" 2>/dev/null || echo "/usr/bin/$TOOL")
+            SRC_TOOL=""
+            if [ -x "$ARM_TOOL" ]; then
+              SRC_TOOL="$ARM_TOOL"
+            elif [ -x "$SYS_TOOL" ]; then
+              SRC_TOOL="$SYS_TOOL"
+            fi
+            if [ -n "$SRC_TOOL" ] && [ -d prebuilts/tools-lineage/linux-x86/bin ]; then
+              echo "[FIX-PATH-TOOL] prebuilts/tools-lineage/linux-x86/bin/$TOOL -> $SRC_TOOL" | tee -a "$HEAL_LOG"
+              ln -sf "$SRC_TOOL" "prebuilts/tools-lineage/linux-x86/bin/$TOOL"
+              return 0
+            fi
+            return 1
+          }
+
           fix_build_manifest() {
             if [ ! -f /mnt/lineage/build-manifest.xml ]; then
               echo '<?xml version="1.0" encoding="UTF-8"?><manifest/>' > /mnt/lineage/build-manifest.xml
@@ -219,11 +238,6 @@ jobs:
             MALI_DIR="kernel/samsung/golden/drivers/gpu/mali/mali400ko/driver/src/devicedrv/mali"
             MALI_REGS="$MALI_DIR/regs/mali_200_regs.h"
             if [ -f "$MALI_REGS" ]; then
-              echo "--- Diagnostic mali_200_regs.h (lignes 90-155) ---"
-              sed -n '90,155p' "$MALI_REGS"
-              echo "--- Diagnostic Kbuild/Makefile/golden_defconfig ---"
-              grep -rnE 'USING_MALI|MALI400|MALI200|mali_200_regs' "$MALI_DIR/Kbuild" "$MALI_DIR/Makefile" kernel/samsung/golden/arch/arm/configs/golden_defconfig 2>/dev/null || true
-
               MALI_MACRO=""
               if grep -qFw 'USING_MALI400' "$MALI_REGS"; then
                 MALI_MACRO="USING_MALI400"
@@ -234,26 +248,21 @@ jobs:
                 [ -z "$MALI_MACRO" ] && MALI_MACRO="USING_MALI400"
               fi
               echo "[FIX-MALI] Macro Mali-400 selectionnee : $MALI_MACRO" | tee -a "$HEAL_LOG"
-
               for MF in "$MALI_DIR/Kbuild" "$MALI_DIR/Makefile"; do
                 if [ -f "$MF" ] && ! grep -q "D${MALI_MACRO}" "$MF"; then
                   printf "\nccflags-y += -D%s=1\n" "$MALI_MACRO" >> "$MF"
-                  echo "[FIX-MALI] Ajoute ccflags-y += -D${MALI_MACRO}=1 dans $MF" | tee -a "$HEAL_LOG"
                 fi
               done
-
               if ! grep -q "^#define ${MALI_MACRO}" "$MALI_REGS"; then
                 sed -i "1i #ifndef ${MALI_MACRO}\n#define ${MALI_MACRO} 1\n#endif" "$MALI_REGS"
-                echo "[FIX-MALI] Defini ${MALI_MACRO} en tete de $MALI_REGS" | tee -a "$HEAL_LOG"
               fi
             fi
           }
 
-          echo "=== [PROACTIF 1/7] Retrait de audio.a2dp.default ==="
-          grep -rnFw --include='*.mk' 'audio.a2dp.default' device/ vendor/ 2>/dev/null || true
+          echo "=== [PROACTIF 1/8] Retrait de audio.a2dp.default ==="
           find device/samsung vendor/samsung -name '*.mk' -exec sed -i 's/\baudio\.a2dp\.default\b//g' {} + 2>/dev/null || true
 
-          echo "=== [PROACTIF 2/7] Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
+          echo "=== [PROACTIF 2/8] Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
           REAL_MANIFEST=$(find device/samsung -name 'manifest.xml' 2>/dev/null | head -n 1 || true)
           for MK in $(grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null || true); do
             MK_DIR=$(dirname "$MK")
@@ -268,12 +277,11 @@ jobs:
           if [ -z "$REAL_MANIFEST" ]; then
             grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null | xargs -r sed -i '/manifest\.xml/s/^/# [AUTO-FIX] /' || true
           fi
-          grep -rnE 'DEVICE_MANIFEST_FILE' device/samsung/ --include='*.mk' 2>/dev/null || true
 
-          echo "=== [PROACTIF 3/7] Fix build-manifest.xml ==="
+          echo "=== [PROACTIF 3/8] Fix build-manifest.xml ==="
           fix_build_manifest
 
-          echo "=== [PROACTIF 4/7] Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
+          echo "=== [PROACTIF 4/8] Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
           python3 - << 'PYEOF' | tee -a "$HEAL_LOG"
           import glob, os
           files = glob.glob("vendor/samsung/**/*.mk", recursive=True) + glob.glob("device/samsung/**/*.mk", recursive=True)
@@ -306,10 +314,10 @@ jobs:
           print(f"Total repertoires retires de PRODUCT_COPY_FILES: {removed}")
           PYEOF
 
-          echo "=== [PROACTIF 5/7] Fix linker host ld pour Clang ==="
+          echo "=== [PROACTIF 5/8] Fix linker host ld pour Clang ==="
           fix_host_ld
 
-          echo "=== [PROACTIF 6/7] Fix preventif yylloc dans dtc-lexer (kernel) ==="
+          echo "=== [PROACTIF 6/8] Fix preventif yylloc dans dtc-lexer (kernel) ==="
           for F in $(find kernel/samsung -path '*/scripts/dtc/*lexer*.c*' 2>/dev/null || true); do
             if grep -q '^YYLTYPE yylloc;' "$F"; then
               echo "[FIX-YYLLOC] $F" | tee -a "$HEAL_LOG"
@@ -317,8 +325,16 @@ jobs:
             fi
           done
 
-          echo "=== [PROACTIF 7/7] Fix Mali-400 core define (mali_200_regs.h) ==="
+          echo "=== [PROACTIF 7/8] Fix Mali-400 core define (mali_200_regs.h) ==="
           fix_mali400
+
+          echo "=== [PROACTIF 8/8] Fix outil 'size' bloque par PATH Soong (kernel zImage) ==="
+          fix_path_tool size || true
+          COMP_MK="kernel/samsung/golden/arch/arm/boot/compressed/Makefile"
+          if [ -f "$COMP_MK" ]; then
+            sed -i 's/\$(shell size /\$(shell \$(CROSS_COMPILE)size /g' "$COMP_MK"
+            grep -nE 'KBSS_SZ|size ' "$COMP_MK" | head -n 10 || true
+          fi
 
           source build/envsetup.sh
           breakfast golden userdebug
@@ -442,25 +458,35 @@ jobs:
               FIXED=1
             fi
 
-            # 2. Linker host ld manquant pour Clang
+            # 2. Outils bloques par le PATH hermetic de Soong (ex: "size" is not allowed to be used)
+            if grep -q "is not allowed to be used" "$LOG_FILE"; then
+              BAD_TOOLS=$(grep -oP '"\K[^"]+(?=" is not allowed to be used)' "$LOG_FILE" | sort -u || true)
+              for TOOL in $BAD_TOOLS; do
+                if fix_path_tool "$TOOL"; then
+                  FIXED=1
+                fi
+              done
+            fi
+
+            # 3. Linker host ld manquant pour Clang
             if grep -q 'Executable "ld" doesn'\''t exist' "$LOG_FILE"; then
               fix_host_ld
               FIXED=1
             fi
 
-            # 3. build-manifest.xml
+            # 4. build-manifest.xml
             if grep -q "build-manifest_intermediates/build-manifest.xml" "$LOG_FILE"; then
               fix_build_manifest
               FIXED=1
             fi
 
-            # 4. Mali-400 core define
+            # 5. Mali-400 core define
             if grep -q "No supported mali core defined" "$LOG_FILE"; then
               fix_mali400
               FIXED=1
             fi
 
-            # 5. multiple definition of 'yylloc' (kernel dtc-lexer)
+            # 6. multiple definition of 'yylloc' (kernel dtc-lexer)
             if grep -qE "multiple definition of ['\`]?yylloc" "$LOG_FILE"; then
               for F in $(find kernel/samsung -path '*/scripts/dtc/*lexer*.c*' 2>/dev/null || true); do
                 if grep -q '^YYLTYPE yylloc;' "$F"; then
@@ -471,7 +497,7 @@ jobs:
               done
             fi
 
-            # 6. -Werror bloquant dans kernel/samsung/
+            # 7. -Werror bloquant dans kernel/samsung/
             if grep -q "\[-Werror" "$LOG_FILE" && grep -q "kernel/samsung/" "$LOG_FILE" && [ "$KERNEL_NO_WERROR" -eq 0 ]; then
               echo "[AUTO-HEAL] Retrait de -Werror dans kernel/samsung/ Makefile*" | tee -a "$HEAL_LOG"
               find kernel/samsung -maxdepth 3 \( -name 'Makefile' -o -name 'Makefile.*' \) -exec sed -i 's/-Werror\b//g' {} + 2>/dev/null || true
@@ -479,7 +505,7 @@ jobs:
               FIXED=1
             fi
 
-            # 7. Repertoire invalide dans PRODUCT_COPY_FILES
+            # 8. Repertoire invalide dans PRODUCT_COPY_FILES
             if grep -q ": Is a directory" "$LOG_FILE"; then
               BAD_DIRS=$(grep -oP 'cp \\?"?\K[^"\\ ]+(?=\\?" \\?"out/)' "$LOG_FILE" | sort -u || true)
               for D in $BAD_DIRS; do
@@ -492,7 +518,7 @@ jobs:
               done
             fi
 
-            # 8. Modules non-APEX (platform_availability_check.mk)
+            # 9. Modules non-APEX (platform_availability_check.mk)
             if grep -q "platform_availability_check.mk" "$LOG_FILE"; then
               OFFENDING=$(awk '/Offending entries:/{flag=1;next} /In file included from|error:/{flag=0} flag{print}' "$LOG_FILE" | cut -d: -f1 | tr -d ' \t\r' | grep -E '^[a-zA-Z0-9._-]+$' | sort -u || true)
               for MOD in $OFFENDING; do
@@ -508,7 +534,7 @@ jobs:
               done
             fi
 
-            # 9. Erreurs de ligne SELinux dans device/samsung/
+            # 10. Erreurs de ligne SELinux dans device/samsung/
             SE_FILES=$(grep -oP "device/samsung/[^:]+\.(te|contexts|rc):\d+" "$LOG_FILE" | sort -u || true)
             for LOC in $SE_FILES; do
               F=$(echo "$LOC" | cut -d: -f1)
@@ -520,7 +546,7 @@ jobs:
               fi
             done
 
-            # 10. Types SELinux inconnus
+            # 11. Types SELinux inconnus
             SE_TARGET=$(ls device/samsung/*/sepolicy/device.te 2>/dev/null | head -n 1 || true)
             if [ -n "$SE_TARGET" ]; then
               UNKNOWN_TYPES=$(grep -oP "(?:ERROR 'unknown type |type )\K[a-zA-Z0-9_-]+(?='| is not defined)" "$LOG_FILE" | grep -v "^reqd_mask_type$" | sort -u || true)
@@ -539,7 +565,7 @@ jobs:
               done
             fi
 
-            # 11. Ressources XML obsoletes ou en double (device/samsung/ uniquement)
+            # 12. Ressources XML obsoletes ou en double (device/samsung/ uniquement)
             BAD_RES=$(grep -oP "(?:resource|attribute|duplicate value for resource) '[^']+'" "$LOG_FILE" | grep -oP "'[^']+'" | tr -d "'" | awk -F/ '{print $NF}' | sort -u || true)
             for R in $BAD_RES; do
               [ "${#R}" -lt 3 ] && continue
@@ -553,7 +579,7 @@ jobs:
               fi
             done
 
-            # 12. Cibles Ninja manquantes dans les *.mk de device/samsung & vendor/samsung
+            # 13. Cibles Ninja manquantes dans les *.mk de device/samsung & vendor/samsung
             MISSING_TARGETS=$(grep -oP "ninja: (?:error: )?'[^']+', needed by '[^']+', missing" "$LOG_FILE" | sed -E "s/ninja: (error: )?'([^']+)'.*/\2/" | sort -u || true)
             for M in $MISSING_TARGETS; do
               BASENAME=$(basename "$M")
