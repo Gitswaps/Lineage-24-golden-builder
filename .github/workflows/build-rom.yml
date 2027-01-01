@@ -364,7 +364,7 @@ jobs:
           PYMOD
           grep -n 'all_modules' vendor/lineage/build/tasks/kernel.mk 2>/dev/null | head -n 10 || true
 
-          echo "=== [PROACTIF 10/10] Fix cast BINDER_IPC_32BIT int->void* (IPCThreadState.cpp) ==="
+          echo "=== [PROACTIF 10/10] Fix cast BINDER_IPC_32BIT int->void* (IPCThreadState.cpp & Parcel.cpp) ==="
           IPC_CPP="frameworks/native/libs/binder/IPCThreadState.cpp"
           if [ -f "$IPC_CPP" ]; then
             sed -i \
@@ -375,12 +375,17 @@ jobs:
             echo "[FIX-BINDER32] Patched $IPC_CPP" | tee -a "$HEAL_LOG"
             grep -nE 'data_size|offsets_size|write_buffer' "$IPC_CPP" | grep 'void' | head -n 10 || true
           fi
+          PARCEL_CPP="frameworks/native/libs/binder/Parcel.cpp"
+          if [ -f "$PARCEL_CPP" ]; then
+            sed -i -E '2318s|\((const )?void ?\*\)([a-zA-Z_][a-zA-Z0-9_.>-]*)|(\1void*)(uintptr_t)\2|g' "$PARCEL_CPP"
+            echo "[FIX-BINDER32] Patched $PARCEL_CPP:2318" | tee -a "$HEAL_LOG"
+            sed -n '2315,2322p' "$PARCEL_CPP" || true
+          fi
 
           source build/envsetup.sh
           breakfast golden userdebug
 
           LOG_FILE="/tmp/bacon.log"
-          KERNEL_NO_WERROR=0
 
           (while true; do
             sleep 60
@@ -536,15 +541,7 @@ jobs:
               done
             fi
 
-            # 7. -Werror bloquant dans kernel/samsung/
-            if grep -q "\[-Werror" "$LOG_FILE" && grep -q "kernel/samsung/" "$LOG_FILE" && [ "$KERNEL_NO_WERROR" -eq 0 ]; then
-              echo "[AUTO-HEAL] Retrait de -Werror dans kernel/samsung/ Makefile*" | tee -a "$HEAL_LOG"
-              find kernel/samsung -maxdepth 3 \( -name 'Makefile' -o -name 'Makefile.*' \) -exec sed -i 's/-Werror\b//g' {} + 2>/dev/null || true
-              KERNEL_NO_WERROR=1
-              FIXED=1
-            fi
-
-            # 8. Repertoire invalide dans PRODUCT_COPY_FILES
+            # 7. Repertoire invalide dans PRODUCT_COPY_FILES
             if grep -q ": Is a directory" "$LOG_FILE"; then
               BAD_DIRS=$(grep -oP 'cp \\?"?\K[^"\\ ]+(?=\\?" \\?"out/)' "$LOG_FILE" | sort -u || true)
               for D in $BAD_DIRS; do
@@ -557,7 +554,7 @@ jobs:
               done
             fi
 
-            # 9. Modules non-APEX (platform_availability_check.mk)
+            # 8. Modules non-APEX (platform_availability_check.mk)
             if grep -q "platform_availability_check.mk" "$LOG_FILE"; then
               OFFENDING=$(awk '/Offending entries:/{flag=1;next} /In file included from|error:/{flag=0} flag{print}' "$LOG_FILE" | cut -d: -f1 | tr -d ' \t\r' | grep -E '^[a-zA-Z0-9._-]+$' | sort -u || true)
               for MOD in $OFFENDING; do
@@ -573,7 +570,7 @@ jobs:
               done
             fi
 
-            # 10. Erreurs de ligne SELinux dans device/samsung/
+            # 9. Erreurs de ligne SELinux dans device/samsung/
             SE_FILES=$(grep -oP "device/samsung/[^:]+\.(te|contexts|rc):\d+" "$LOG_FILE" | sort -u || true)
             for LOC in $SE_FILES; do
               F=$(echo "$LOC" | cut -d: -f1)
@@ -585,7 +582,7 @@ jobs:
               fi
             done
 
-            # 11. Types SELinux inconnus
+            # 10. Types SELinux inconnus
             SE_TARGET=$(ls device/samsung/*/sepolicy/device.te 2>/dev/null | head -n 1 || true)
             if [ -n "$SE_TARGET" ]; then
               UNKNOWN_TYPES=$(grep -oP "(?:ERROR 'unknown type |type )\K[a-zA-Z0-9_-]+(?='| is not defined)" "$LOG_FILE" | grep -v "^reqd_mask_type$" | sort -u || true)
@@ -604,7 +601,7 @@ jobs:
               done
             fi
 
-            # 12. Ressources XML obsoletes ou en double (device/samsung/ uniquement)
+            # 11. Ressources XML obsoletes ou en double (device/samsung/ uniquement)
             BAD_RES=$(grep -oP "(?:resource|attribute|duplicate value for resource) '[^']+'" "$LOG_FILE" | grep -oP "'[^']+'" | tr -d "'" | awk -F/ '{print $NF}' | sort -u || true)
             for R in $BAD_RES; do
               [ "${#R}" -lt 3 ] && continue
@@ -618,7 +615,7 @@ jobs:
               fi
             done
 
-            # 13. Cibles Ninja manquantes dans les *.mk de device/samsung & vendor/samsung
+            # 12. Cibles Ninja manquantes dans les *.mk de device/samsung & vendor/samsung
             MISSING_TARGETS=$(grep -oP "ninja: (?:error: )?'[^']+', needed by '[^']+', missing" "$LOG_FILE" | sed -E "s/ninja: (error: )?'([^']+)'.*/\2/" | sort -u || true)
             for M in $MISSING_TARGETS; do
               BASENAME=$(basename "$M")
@@ -634,7 +631,7 @@ jobs:
               fi
             done
 
-            # 14. Cast int -> void* sous BINDER_IPC_32BIT=1 (host 64-bit)
+            # 13. Cast int -> void* sous BINDER_IPC_32BIT=1 (host 64-bit)
             if grep -qE "Wint-to-void-pointer-cast|clang-diagnostic-int-to-void-pointer-cast" "$LOG_FILE"; then
               CAST_LOCS=$(grep -oP "(?:/mnt/lineage/)?\K[a-zA-Z0-9_./-]+\.(?:c|cc|cpp|h):\d+(?=:\d+: error: cast to '(?:const )?void \*')" "$LOG_FILE" | sort -u || true)
               for LOC in $CAST_LOCS; do
