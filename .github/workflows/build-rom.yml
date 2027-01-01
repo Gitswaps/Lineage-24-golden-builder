@@ -225,6 +225,39 @@ jobs:
             grep -n 'build-manifest' "$F" || true
           done
 
+          echo "=== Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
+          python3 - << 'PYEOF'
+          import glob, os
+          files = glob.glob("vendor/samsung/**/*.mk", recursive=True) + glob.glob("device/samsung/**/*.mk", recursive=True)
+          removed = 0
+          for path in files:
+              with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                  lines = f.readlines()
+              new_lines = []
+              changed = False
+              for line in lines:
+                  stripped = line.strip()
+                  if not stripped or stripped.startswith("#") or ":" not in stripped or "=" in stripped:
+                      new_lines.append(line)
+                      continue
+                  has_cont = stripped.endswith("\\")
+                  entry = stripped[:-1].strip() if has_cont else stripped
+                  parts = entry.split(":")
+                  if len(parts) >= 2:
+                      src = parts[0].strip()
+                      if src.startswith(("vendor/", "device/")) and os.path.isdir(src):
+                          print(f"[FIX-DIR] {path}: {entry}")
+                          new_lines.append(" \\\n" if has_cont else "\n")
+                          changed = True
+                          removed += 1
+                          continue
+                  new_lines.append(line)
+              if changed:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.writelines(new_lines)
+          print(f"Total repertoires retires de PRODUCT_COPY_FILES: {removed}")
+          PYEOF
+
           source build/envsetup.sh
           breakfast golden userdebug
 
@@ -342,6 +375,18 @@ jobs:
               df -h / /mnt
               du -sh out/* out/target/product/golden/* 2>/dev/null | sort -hr | head -n 15 || true
               FIXED=1
+            fi
+
+            if [ $FIXED -eq 0 ] && grep -q ": Is a directory" "$LOG_FILE"; then
+              BAD_DIRS=$(grep -oP 'cp \\?"?\K[^"\\ ]+(?=\\?" \\?"out/)' "$LOG_FILE" | sort -u || true)
+              for D in $BAD_DIRS; do
+                echo "[AUTO-HEAL] Retrait repertoire de PRODUCT_COPY_FILES : $D"
+                D_ESC=$(printf '%s' "$D" | sed 's/[.[\*^$]/\\&/g')
+                grep -rlF "$D" vendor/samsung/ device/samsung/ --include='*.mk' 2>/dev/null | while IFS= read -r F; do
+                  sed -i "s|${D_ESC}:[^ \\\\]*||g" "$F"
+                done
+                FIXED=1
+              done
             fi
 
             if [ $FIXED -eq 0 ] && grep -q "platform_availability_check.mk" "$LOG_FILE"; then
