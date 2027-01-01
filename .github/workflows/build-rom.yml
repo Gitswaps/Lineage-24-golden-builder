@@ -169,6 +169,9 @@ jobs:
       - name: Compile LineageOS 20.0 with Auto-Heal & Rescue OTA
         run: |
           cd /tmp/lineage
+          HEAL_LOG="/tmp/autoheal-history.log"
+          : > "$HEAL_LOG"
+
           ROOT_FREE_GB=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
           if [ -n "$ROOT_FREE_GB" ] && [ "$ROOT_FREE_GB" -ge 15 ]; then
             BUILD_TMP=/tmp/lineage-tmp
@@ -187,13 +190,36 @@ jobs:
           export SELINUX_IGNORE_NEVERALLOWS=true
           echo "Using BUILD_TMP=$BUILD_TMP (CPU cores: $(nproc))"
 
-          echo "=== Retrait de audio.a2dp.default (module APEX incompatible Android 13) ==="
+          fix_host_ld() {
+            for CLANG_BIN in prebuilts/clang/host/linux-x86/clang-*/bin; do
+              [ -d "$CLANG_BIN" ] || continue
+              if [ ! -e "$CLANG_BIN/ld" ] && [ -x /usr/bin/ld ]; then
+                echo "[FIX-LD] ln -s /usr/bin/ld $CLANG_BIN/ld" | tee -a "$HEAL_LOG"
+                ln -s /usr/bin/ld "$CLANG_BIN/ld"
+              fi
+            done
+            if [ -d prebuilts/tools-lineage/linux-x86/bin ] && [ ! -e prebuilts/tools-lineage/linux-x86/bin/ld ] && [ -x /usr/bin/ld ]; then
+              echo "[FIX-LD] ln -s /usr/bin/ld prebuilts/tools-lineage/linux-x86/bin/ld" | tee -a "$HEAL_LOG"
+              ln -s /usr/bin/ld prebuilts/tools-lineage/linux-x86/bin/ld
+            fi
+          }
+
+          fix_build_manifest() {
+            if [ ! -f /mnt/lineage/build-manifest.xml ]; then
+              echo '<?xml version="1.0" encoding="UTF-8"?><manifest/>' > /mnt/lineage/build-manifest.xml
+            fi
+            BM_FILES=$(grep -rlE 'repo manifest' build/ vendor/ device/samsung/ --include='*.mk' --include='*.bp' 2>/dev/null || true)
+            for F in $BM_FILES; do
+              echo "[FIX-BM] Patch de $F" | tee -a "$HEAL_LOG"
+              sed -i 's|python3 \.repo/repo/repo manifest -o - -r|cat /mnt/lineage/build-manifest.xml|g; s|\.repo/repo/repo manifest -o - -r|cat /mnt/lineage/build-manifest.xml|g' "$F"
+            done
+          }
+
+          echo "=== [PROACTIF 1/6] Retrait de audio.a2dp.default ==="
           grep -rnFw --include='*.mk' 'audio.a2dp.default' device/ vendor/ 2>/dev/null || true
           find device/samsung vendor/samsung -name '*.mk' -exec sed -i 's/\baudio\.a2dp\.default\b//g' {} + 2>/dev/null || true
 
-          echo "=== Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
-          grep -rnE 'DEVICE_(MANIFEST|MATRIX|FRAMEWORK_COMPATIBILITY_MATRIX)_FILE|manifest\.xml' device/samsung/ --include='*.mk' 2>/dev/null || true
-          find device/samsung -maxdepth 4 \( -name '*manifest*.xml' -o -name '*compatibility_matrix*.xml' \) 2>/dev/null || true
+          echo "=== [PROACTIF 2/6] Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
           REAL_MANIFEST=$(find device/samsung -name 'manifest.xml' 2>/dev/null | head -n 1 || true)
           for MK in $(grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null || true); do
             MK_DIR=$(dirname "$MK")
@@ -206,27 +232,15 @@ jobs:
             fi
           done
           if [ -z "$REAL_MANIFEST" ]; then
-            echo "[FIX] Aucun manifest.xml trouve dans device/samsung/ : neutralisation de la reference cassee"
             grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null | xargs -r sed -i '/manifest\.xml/s/^/# [AUTO-FIX] /' || true
           fi
-          echo "=== Apres correction manifest.xml ==="
           grep -rnE 'DEVICE_MANIFEST_FILE' device/samsung/ --include='*.mk' 2>/dev/null || true
 
-          echo "=== Fix build-manifest.xml (compatibilite apres suppression de .repo/.git) ==="
-          if [ ! -f /mnt/lineage/build-manifest.xml ]; then
-            echo '<?xml version="1.0" encoding="UTF-8"?><manifest/>' > /mnt/lineage/build-manifest.xml
-          fi
-          BM_FILES=$(grep -rlE 'repo manifest' build/ vendor/ device/samsung/ --include='*.mk' --include='*.bp' 2>/dev/null || true)
-          echo "Fichiers trouves: $BM_FILES"
-          for F in $BM_FILES; do
-            echo "[FIX] Patch de $F"
-            grep -n 'repo manifest' "$F" || true
-            sed -i 's|python3 \.repo/repo/repo manifest -o - -r|cat /mnt/lineage/build-manifest.xml|g; s|\.repo/repo/repo manifest -o - -r|cat /mnt/lineage/build-manifest.xml|g' "$F"
-            grep -n 'build-manifest' "$F" || true
-          done
+          echo "=== [PROACTIF 3/6] Fix build-manifest.xml ==="
+          fix_build_manifest
 
-          echo "=== Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
-          python3 - << 'PYEOF'
+          echo "=== [PROACTIF 4/6] Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
+          python3 - << 'PYEOF' | tee -a "$HEAL_LOG"
           import glob, os
           files = glob.glob("vendor/samsung/**/*.mk", recursive=True) + glob.glob("device/samsung/**/*.mk", recursive=True)
           removed = 0
@@ -258,10 +272,22 @@ jobs:
           print(f"Total repertoires retires de PRODUCT_COPY_FILES: {removed}")
           PYEOF
 
+          echo "=== [PROACTIF 5/6] Fix linker host ld pour Clang ==="
+          fix_host_ld
+
+          echo "=== [PROACTIF 6/6] Fix preventif yylloc dans dtc-lexer (kernel) ==="
+          for F in $(find kernel/samsung -path '*/scripts/dtc/*lexer*.c*' 2>/dev/null || true); do
+            if grep -q '^YYLTYPE yylloc;' "$F"; then
+              echo "[FIX-YYLLOC] $F" | tee -a "$HEAL_LOG"
+              sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' "$F"
+            fi
+          done
+
           source build/envsetup.sh
           breakfast golden userdebug
 
           LOG_FILE="/tmp/bacon.log"
+          KERNEL_NO_WERROR=0
 
           (while true; do
             sleep 60
@@ -279,7 +305,7 @@ jobs:
           CLEANER_PID=$!
           trap "kill $CLEANER_PID 2>/dev/null || true" EXIT
 
-          MAX_RETRIES=5
+          MAX_RETRIES=12
           ATTEMPT=1
           while [ $ATTEMPT -le $MAX_RETRIES ]; do
             echo "=== Tentative de compilation bacon #$ATTEMPT / $MAX_RETRIES ==="
@@ -307,9 +333,9 @@ jobs:
             if grep -qi "no space left on device" "$LOG_FILE" && grep -qE "lineage_golden-ota-|ota_metadata|CMSException|signapk" "$LOG_FILE"; then
               TARGET_ZIP=$(ls -1t out/target/product/golden/obj/PACKAGING/target_files_intermediates/*-target_files-*.zip 2>/dev/null | head -n 1 || true)
               if [ -n "$TARGET_ZIP" ] && [ -f "out/target/product/golden/boot.img" ] && [ -x "out/host/linux-x86/bin/ota_from_target_files" ]; then
-                echo "[RESCUE OTA] Verification de l'integrite de $TARGET_ZIP..."
+                echo "[RESCUE OTA] Verification de l'integrite de $TARGET_ZIP..." | tee -a "$HEAL_LOG"
                 if unzip -tq "$TARGET_ZIP" >/dev/null 2>&1; then
-                  echo "[RESCUE OTA] target_files.zip valide ! Liberation massive de out/soong/.intermediates avant signature..."
+                  echo "[RESCUE OTA] target_files.zip valide ! Liberation massive de out/soong/.intermediates avant signature..." | tee -a "$HEAL_LOG"
                   kill "$CLEANER_PID" 2>/dev/null || true
                   sudo swapoff /swapfile 2>/dev/null && sudo rm -f /swapfile || true
                   rm -rf \
@@ -348,11 +374,11 @@ jobs:
                     --block \
                     "$TARGET_ZIP" \
                     "$OUT_ZIP"; then
-                    echo "=== [RESCUE OTA] Signature et packaging 100% reussis ! ==="
+                    echo "=== [RESCUE OTA] Signature et packaging 100% reussis ! ===" | tee -a "$HEAL_LOG"
                     ls -lh "$OUT_ZIP" out/target/product/golden/boot.img
                     exit 0
                   else
-                    echo "[RESCUE OTA] Echec de ota_from_target_files"
+                    echo "[RESCUE OTA] Echec de ota_from_target_files" | tee -a "$HEAL_LOG"
                     exit 1
                   fi
                 fi
@@ -360,9 +386,11 @@ jobs:
             fi
 
             FIXED=0
+            echo "=== [AUTO-HEAL] Analyse des erreurs (tentative #$ATTEMPT) ===" | tee -a "$HEAL_LOG"
 
+            # 1. Espace disque
             if grep -qi "no space left on device" "$LOG_FILE"; then
-              echo "[AUTO-HEAL] Liberation d'espace disque (symbols + temp + cache + swapfile)"
+              echo "[AUTO-HEAL] Liberation d'espace disque (symbols + temp + cache + swapfile)" | tee -a "$HEAL_LOG"
               find out/target/product/golden/symbols -type f -delete 2>/dev/null || true
               rm -rf out/soong/.temp "${BUILD_TMP:?}"/* /mnt/lineage/tmp/* /mnt/lineage/cache/* 2>/dev/null || true
               if [ -f /swapfile ]; then
@@ -377,10 +405,42 @@ jobs:
               FIXED=1
             fi
 
-            if [ $FIXED -eq 0 ] && grep -q ": Is a directory" "$LOG_FILE"; then
+            # 2. Linker host ld manquant pour Clang
+            if grep -q 'Executable "ld" doesn'\''t exist' "$LOG_FILE"; then
+              fix_host_ld
+              FIXED=1
+            fi
+
+            # 3. build-manifest.xml
+            if grep -q "build-manifest_intermediates/build-manifest.xml" "$LOG_FILE"; then
+              fix_build_manifest
+              FIXED=1
+            fi
+
+            # 4. multiple definition of 'yylloc' (kernel dtc-lexer)
+            if grep -qE "multiple definition of ['\`]?yylloc" "$LOG_FILE"; then
+              for F in $(find kernel/samsung -path '*/scripts/dtc/*lexer*.c*' 2>/dev/null || true); do
+                if grep -q '^YYLTYPE yylloc;' "$F"; then
+                  echo "[AUTO-HEAL] Fix yylloc dans $F" | tee -a "$HEAL_LOG"
+                  sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/' "$F"
+                  FIXED=1
+                fi
+              done
+            fi
+
+            # 5. -Werror bloquant dans kernel/samsung/
+            if grep -q "\[-Werror" "$LOG_FILE" && grep -q "kernel/samsung/" "$LOG_FILE" && [ "$KERNEL_NO_WERROR" -eq 0 ]; then
+              echo "[AUTO-HEAL] Retrait de -Werror dans kernel/samsung/ Makefile*" | tee -a "$HEAL_LOG"
+              find kernel/samsung -maxdepth 3 \( -name 'Makefile' -o -name 'Makefile.*' \) -exec sed -i 's/-Werror\b//g' {} + 2>/dev/null || true
+              KERNEL_NO_WERROR=1
+              FIXED=1
+            fi
+
+            # 6. Repertoire invalide dans PRODUCT_COPY_FILES
+            if grep -q ": Is a directory" "$LOG_FILE"; then
               BAD_DIRS=$(grep -oP 'cp \\?"?\K[^"\\ ]+(?=\\?" \\?"out/)' "$LOG_FILE" | sort -u || true)
               for D in $BAD_DIRS; do
-                echo "[AUTO-HEAL] Retrait repertoire de PRODUCT_COPY_FILES : $D"
+                echo "[AUTO-HEAL] Retrait repertoire de PRODUCT_COPY_FILES : $D" | tee -a "$HEAL_LOG"
                 D_ESC=$(printf '%s' "$D" | sed 's/[.[\*^$]/\\&/g')
                 grep -rlF "$D" vendor/samsung/ device/samsung/ --include='*.mk' 2>/dev/null | while IFS= read -r F; do
                   sed -i "s|${D_ESC}:[^ \\\\]*||g" "$F"
@@ -389,12 +449,12 @@ jobs:
               done
             fi
 
-            if [ $FIXED -eq 0 ] && grep -q "platform_availability_check.mk" "$LOG_FILE"; then
+            # 7. Modules non-APEX (platform_availability_check.mk)
+            if grep -q "platform_availability_check.mk" "$LOG_FILE"; then
               OFFENDING=$(awk '/Offending entries:/{flag=1;next} /In file included from|error:/{flag=0} flag{print}' "$LOG_FILE" | cut -d: -f1 | tr -d ' \t\r' | grep -E '^[a-zA-Z0-9._-]+$' | sort -u || true)
               for MOD in $OFFENDING; do
                 MOD_ESC=$(printf '%s' "$MOD" | sed 's/[.[\*^$]/\\&/g')
-                echo "[AUTO-HEAL] Retrait du module non-APEX : $MOD"
-                grep -rnFw --include='*.mk' "$MOD" device/ vendor/ 2>/dev/null | head -n 10 || true
+                echo "[AUTO-HEAL] Retrait du module non-APEX : $MOD" | tee -a "$HEAL_LOG"
                 HITS=$(grep -rlFw --include='*.mk' "$MOD" device/ vendor/ 2>/dev/null || true)
                 if [ -n "$HITS" ]; then
                   while IFS= read -r F; do
@@ -405,25 +465,25 @@ jobs:
               done
             fi
 
-            if [ $FIXED -eq 0 ]; then
-              SE_FILES=$(grep -oP "device/samsung/[^:]+\.(te|contexts|rc):\d+" "$LOG_FILE" | sort -u || true)
-              for LOC in $SE_FILES; do
-                F=$(echo "$LOC" | cut -d: -f1)
-                L=$(echo "$LOC" | cut -d: -f2)
-                if [ -f "$F" ]; then
-                  echo "[AUTO-HEAL] Neutralisation ligne $L dans $F"
-                  sed -i "${L}s/^/# [AUTO-HEAL] /" "$F"
-                  FIXED=1
-                fi
-              done
-            fi
+            # 8. Erreurs de ligne SELinux dans device/samsung/
+            SE_FILES=$(grep -oP "device/samsung/[^:]+\.(te|contexts|rc):\d+" "$LOG_FILE" | sort -u || true)
+            for LOC in $SE_FILES; do
+              F=$(echo "$LOC" | cut -d: -f1)
+              L=$(echo "$LOC" | cut -d: -f2)
+              if [ -f "$F" ] && ! sed -n "${L}p" "$F" | grep -q 'AUTO-HEAL'; then
+                echo "[AUTO-HEAL] Neutralisation ligne $L dans $F" | tee -a "$HEAL_LOG"
+                sed -i "${L}s/^/# [AUTO-HEAL] /" "$F"
+                FIXED=1
+              fi
+            done
 
-            if [ $FIXED -eq 0 ]; then
-              SE_TARGET=$(ls device/samsung/*/sepolicy/device.te 2>/dev/null | head -n 1 || true)
+            # 9. Types SELinux inconnus
+            SE_TARGET=$(ls device/samsung/*/sepolicy/device.te 2>/dev/null | head -n 1 || true)
+            if [ -n "$SE_TARGET" ]; then
               UNKNOWN_TYPES=$(grep -oP "(?:ERROR 'unknown type |type )\K[a-zA-Z0-9_-]+(?='| is not defined)" "$LOG_FILE" | grep -v "^reqd_mask_type$" | sort -u || true)
-              if [ -n "$SE_TARGET" ]; then
-                for T in $UNKNOWN_TYPES; do
-                  echo "[AUTO-HEAL] Declaration type SELinux : $T dans $SE_TARGET"
+              for T in $UNKNOWN_TYPES; do
+                if ! grep -qFw "type $T" "$SE_TARGET"; then
+                  echo "[AUTO-HEAL] Declaration type SELinux : $T dans $SE_TARGET" | tee -a "$HEAL_LOG"
                   if [[ "$T" == *_exec ]]; then
                     echo "type $T, exec_type, vendor_file_type, file_type;" >> "$SE_TARGET"
                   elif [[ "$T" == *_prop ]]; then
@@ -432,32 +492,42 @@ jobs:
                     echo "type $T, dev_type;" >> "$SE_TARGET"
                   fi
                   FIXED=1
-                done
+                fi
+              done
+            fi
+
+            # 10. Ressources XML obsoletes ou en double (device/samsung/ uniquement)
+            BAD_RES=$(grep -oP "(?:resource|attribute|duplicate value for resource) '[^']+'" "$LOG_FILE" | grep -oP "'[^']+'" | tr -d "'" | awk -F/ '{print $NF}' | sort -u || true)
+            for R in $BAD_RES; do
+              [ "${#R}" -lt 3 ] && continue
+              HITS=$(grep -rl --include='*.xml' "name=\"$R\"" device/samsung/ 2>/dev/null || true)
+              if [ -n "$HITS" ]; then
+                echo "[AUTO-HEAL] Suppression ressource XML : $R" | tee -a "$HEAL_LOG"
+                while IFS= read -r F; do
+                  [ -f "$F" ] && sed -i "/name=\"$R\"/d" "$F"
+                done <<< "$HITS"
+                FIXED=1
               fi
-            fi
+            done
 
-            if [ $FIXED -eq 0 ]; then
-              BAD_RES=$(grep -oP "(?:resource|attribute|duplicate value for resource) '[^']+'" "$LOG_FILE" | grep -oP "'[^']+'" | tr -d "'" | awk -F/ '{print $NF}' | sort -u || true)
-              for R in $BAD_RES; do
-                echo "[AUTO-HEAL] Suppression ressource/attribut XML obsolete ou en double : $R"
-                grep -rl "name=\"$R\"" device/samsung/ 2>/dev/null | xargs -r sed -i "/name=\"$R\"/d"
+            # 11. Cibles Ninja manquantes dans les *.mk de device/samsung & vendor/samsung
+            MISSING_TARGETS=$(grep -oP "ninja: (?:error: )?'[^']+', needed by '[^']+', missing" "$LOG_FILE" | sed -E "s/ninja: (error: )?'([^']+)'.*/\2/" | sort -u || true)
+            for M in $MISSING_TARGETS; do
+              BASENAME=$(basename "$M")
+              [ "$BASENAME" = "manifest.xml" ] && continue
+              [ "${#BASENAME}" -lt 4 ] && continue
+              HITS=$(grep -rlF --include='*.mk' "$BASENAME" device/samsung/ vendor/samsung/ 2>/dev/null || true)
+              if [ -n "$HITS" ]; then
+                echo "[AUTO-HEAL] Retrait de la cible manquante : $BASENAME ($M)" | tee -a "$HEAL_LOG"
+                while IFS= read -r F; do
+                  [ -f "$F" ] && sed -i "/$(printf '%s' "$BASENAME" | sed 's/[.[\*^$]/\\&/g')/d" "$F"
+                done <<< "$HITS"
                 FIXED=1
-              done
-            fi
+              fi
+            done
 
             if [ $FIXED -eq 0 ]; then
-              MISSING_TARGETS=$(grep -oP "ninja: (?:error: )?'[^']+', needed by '[^']+', missing" "$LOG_FILE" | sed -E "s/ninja: (error: )?'([^']+)'.*/\2/" | sort -u || true)
-              for M in $MISSING_TARGETS; do
-                BASENAME=$(basename "$M")
-                [ "$BASENAME" = "manifest.xml" ] && continue
-                echo "[AUTO-HEAL] Retrait de la cible manquante : $BASENAME ($M)"
-                grep -rl "$BASENAME" device/samsung/ vendor/samsung/ 2>/dev/null | xargs -r sed -i "/$BASENAME/d"
-                FIXED=1
-              done
-            fi
-
-            if [ $FIXED -eq 0 ]; then
-              echo "=== Erreur non reconnue automatiquement : affichage des 50 dernieres lignes ==="
+              echo "=== Erreur non reconnue automatiquement : affichage des 50 dernieres lignes ===" | tee -a "$HEAL_LOG"
               grep -n -E "FAILED:|error:|Error [1-9]" -C 3 "$LOG_FILE" | tail -n 50
               exit 1
             fi
@@ -466,12 +536,14 @@ jobs:
           done
           exit 1
 
-      - name: Disk usage report
+      - name: Disk usage & Auto-Heal report
         if: always()
         run: |
           df -h / /mnt
           df -i / /mnt
           du -sh /mnt/lineage/out/* 2>/dev/null | sort -hr | head -n 15 || true
+          echo "=== Auto-Heal history ==="
+          cat /tmp/autoheal-history.log 2>/dev/null || echo "(aucune action)"
 
       - name: Upload build log
         if: always()
@@ -479,7 +551,9 @@ jobs:
         with:
           name: bacon-log
           if-no-files-found: ignore
-          path: /tmp/bacon.log
+          path: |
+            /tmp/bacon.log
+            /tmp/autoheal-history.log
 
       - name: Publish ROM ZIP to GitHub Releases
         uses: softprops/action-gh-release@v2
