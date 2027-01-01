@@ -263,10 +263,10 @@ jobs:
             fi
           }
 
-          echo "=== [PROACTIF 1/9] Retrait de audio.a2dp.default ==="
+          echo "=== [PROACTIF 1/10] Retrait de audio.a2dp.default ==="
           find device/samsung vendor/samsung -name '*.mk' -exec sed -i 's/\baudio\.a2dp\.default\b//g' {} + 2>/dev/null || true
 
-          echo "=== [PROACTIF 2/9] Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
+          echo "=== [PROACTIF 2/10] Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
           REAL_MANIFEST=$(find device/samsung -name 'manifest.xml' 2>/dev/null | head -n 1 || true)
           for MK in $(grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null || true); do
             MK_DIR=$(dirname "$MK")
@@ -282,10 +282,10 @@ jobs:
             grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null | xargs -r sed -i '/manifest\.xml/s/^/# [AUTO-FIX] /' || true
           fi
 
-          echo "=== [PROACTIF 3/9] Fix build-manifest.xml ==="
+          echo "=== [PROACTIF 3/10] Fix build-manifest.xml ==="
           fix_build_manifest
 
-          echo "=== [PROACTIF 4/9] Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
+          echo "=== [PROACTIF 4/10] Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
           python3 - << 'PYEOF' | tee -a "$HEAL_LOG"
           import glob, os
           files = glob.glob("vendor/samsung/**/*.mk", recursive=True) + glob.glob("device/samsung/**/*.mk", recursive=True)
@@ -318,10 +318,10 @@ jobs:
           print(f"Total repertoires retires de PRODUCT_COPY_FILES: {removed}")
           PYEOF
 
-          echo "=== [PROACTIF 5/9] Fix linker host ld pour Clang ==="
+          echo "=== [PROACTIF 5/10] Fix linker host ld pour Clang ==="
           fix_host_ld || true
 
-          echo "=== [PROACTIF 6/9] Fix preventif yylloc dans dtc-lexer (kernel) ==="
+          echo "=== [PROACTIF 6/10] Fix preventif yylloc dans dtc-lexer (kernel) ==="
           for F in $(find kernel/samsung -path '*/scripts/dtc/*lexer*.c*' 2>/dev/null || true); do
             if grep -q '^YYLTYPE yylloc;' "$F"; then
               echo "[FIX-YYLLOC] $F" | tee -a "$HEAL_LOG"
@@ -329,10 +329,10 @@ jobs:
             fi
           done
 
-          echo "=== [PROACTIF 7/9] Fix Mali-400 core define (mali_200_regs.h) ==="
+          echo "=== [PROACTIF 7/10] Fix Mali-400 core define (mali_200_regs.h) ==="
           fix_mali400
 
-          echo "=== [PROACTIF 8/9] Fix outil 'size' bloque par PATH Soong (kernel zImage) ==="
+          echo "=== [PROACTIF 8/10] Fix outil 'size' bloque par PATH Soong (kernel zImage) ==="
           fix_path_tool size || true
           COMP_MK="kernel/samsung/golden/arch/arm/boot/compressed/Makefile"
           if [ -f "$COMP_MK" ]; then
@@ -340,7 +340,7 @@ jobs:
             grep -nE 'KBSS_SZ|size ' "$COMP_MK" | head -n 10 || true
           fi
 
-          echo "=== [PROACTIF 9/9] Fix recherche des modules noyau .ko dans kernel.mk ==="
+          echo "=== [PROACTIF 9/10] Fix recherche des modules noyau .ko dans kernel.mk ==="
           python3 - << 'PYMOD' | tee -a "$HEAL_LOG"
           import os, re
           p = "vendor/lineage/build/tasks/kernel.mk"
@@ -363,6 +363,18 @@ jobs:
                   print("[FIX-MOD] Pattern all_modules non trouve dans " + p)
           PYMOD
           grep -n 'all_modules' vendor/lineage/build/tasks/kernel.mk 2>/dev/null | head -n 10 || true
+
+          echo "=== [PROACTIF 10/10] Fix cast BINDER_IPC_32BIT int->void* (IPCThreadState.cpp) ==="
+          IPC_CPP="frameworks/native/libs/binder/IPCThreadState.cpp"
+          if [ -f "$IPC_CPP" ]; then
+            sed -i \
+              -e 's|(void\*)btd->data_size|(void*)(uintptr_t)btd->data_size|g' \
+              -e 's|(void\*)btd->offsets_size|(void*)(uintptr_t)btd->offsets_size|g' \
+              -e 's|(const void\*)bwr\.write_buffer|(const void*)(uintptr_t)bwr.write_buffer|g' \
+              "$IPC_CPP"
+            echo "[FIX-BINDER32] Patched $IPC_CPP" | tee -a "$HEAL_LOG"
+            grep -nE 'data_size|offsets_size|write_buffer' "$IPC_CPP" | grep 'void' | head -n 10 || true
+          fi
 
           source build/envsetup.sh
           breakfast golden userdebug
@@ -621,6 +633,20 @@ jobs:
                 FIXED=1
               fi
             done
+
+            # 14. Cast int -> void* sous BINDER_IPC_32BIT=1 (host 64-bit)
+            if grep -qE "Wint-to-void-pointer-cast|clang-diagnostic-int-to-void-pointer-cast" "$LOG_FILE"; then
+              CAST_LOCS=$(grep -oP "(?:/mnt/lineage/)?\K[a-zA-Z0-9_./-]+\.(?:c|cc|cpp|h):\d+(?=:\d+: error: cast to '(?:const )?void \*')" "$LOG_FILE" | sort -u || true)
+              for LOC in $CAST_LOCS; do
+                F=$(echo "$LOC" | cut -d: -f1)
+                L=$(echo "$LOC" | cut -d: -f2)
+                if [ -f "$F" ]; then
+                  echo "[AUTO-HEAL] Fix cast int->void* dans $F:$L" | tee -a "$HEAL_LOG"
+                  sed -i -E "${L}s|\((const )?void ?\*\)([a-zA-Z_][a-zA-Z0-9_.>-]*)|(\1void*)(uintptr_t)\2|g" "$F"
+                  FIXED=1
+                fi
+              done
+            fi
 
             if [ $FIXED -eq 0 ]; then
               echo "=== Erreur non reconnue automatiquement ===" | tee -a "$HEAL_LOG"
