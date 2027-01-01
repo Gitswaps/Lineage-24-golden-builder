@@ -101,6 +101,10 @@ jobs:
             exit "$SYNC_EC"
           fi
 
+          echo "=== Sauvegarde de build-manifest.xml avant suppression de .repo ==="
+          python3 .repo/repo/repo manifest -o - -r 2>/dev/null | grep -Ev "proprietary_" > /mnt/lineage/build-manifest.xml || echo '<?xml version="1.0" encoding="UTF-8"?><manifest/>' > /mnt/lineage/build-manifest.xml
+          ls -lh /mnt/lineage/build-manifest.xml
+
           rm -rf \
             .repo/project-objects .repo/projects \
             prebuilts/*/darwin-x86 prebuilts/*/windows-x86 \
@@ -207,6 +211,19 @@ jobs:
           fi
           echo "=== Apres correction manifest.xml ==="
           grep -rnE 'DEVICE_MANIFEST_FILE' device/samsung/ --include='*.mk' 2>/dev/null || true
+
+          echo "=== Fix build-manifest.xml (compatibilite apres suppression de .repo/.git) ==="
+          if [ ! -f /mnt/lineage/build-manifest.xml ]; then
+            echo '<?xml version="1.0" encoding="UTF-8"?><manifest/>' > /mnt/lineage/build-manifest.xml
+          fi
+          BM_FILES=$(grep -rlE 'repo manifest' build/ vendor/ device/samsung/ --include='*.mk' --include='*.bp' 2>/dev/null || true)
+          echo "Fichiers trouves: $BM_FILES"
+          for F in $BM_FILES; do
+            echo "[FIX] Patch de $F"
+            grep -n 'repo manifest' "$F" || true
+            sed -i 's|python3 \.repo/repo/repo manifest -o - -r|cat /mnt/lineage/build-manifest.xml|g; s|\.repo/repo/repo manifest -o - -r|cat /mnt/lineage/build-manifest.xml|g' "$F"
+            grep -n 'build-manifest' "$F" || true
+          done
 
           source build/envsetup.sh
           breakfast golden userdebug
