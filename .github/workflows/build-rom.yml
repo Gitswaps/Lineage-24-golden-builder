@@ -263,10 +263,10 @@ jobs:
             fi
           }
 
-          echo "=== [PROACTIF 1/11] Retrait de audio.a2dp.default ==="
+          echo "=== [PROACTIF 1/12] Retrait de audio.a2dp.default ==="
           find device/samsung vendor/samsung -name '*.mk' -exec sed -i 's/\baudio\.a2dp\.default\b//g' {} + 2>/dev/null || true
 
-          echo "=== [PROACTIF 2/11] Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
+          echo "=== [PROACTIF 2/12] Fix manifest.xml path (DEVICE_MANIFEST_FILE) ==="
           REAL_MANIFEST=$(find device/samsung -name 'manifest.xml' 2>/dev/null | head -n 1 || true)
           for MK in $(grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null || true); do
             MK_DIR=$(dirname "$MK")
@@ -282,10 +282,10 @@ jobs:
             grep -rl --include='*.mk' 'DEVICE_MANIFEST_FILE' device/samsung/ 2>/dev/null | xargs -r sed -i '/manifest\.xml/s/^/# [AUTO-FIX] /' || true
           fi
 
-          echo "=== [PROACTIF 3/11] Fix build-manifest.xml ==="
+          echo "=== [PROACTIF 3/12] Fix build-manifest.xml ==="
           fix_build_manifest
 
-          echo "=== [PROACTIF 4/11] Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
+          echo "=== [PROACTIF 4/12] Retrait des repertoires invalides dans PRODUCT_COPY_FILES ==="
           python3 - << 'PYEOF' | tee -a "$HEAL_LOG"
           import glob, os
           files = glob.glob("vendor/samsung/**/*.mk", recursive=True) + glob.glob("device/samsung/**/*.mk", recursive=True)
@@ -318,10 +318,10 @@ jobs:
           print(f"Total repertoires retires de PRODUCT_COPY_FILES: {removed}")
           PYEOF
 
-          echo "=== [PROACTIF 5/11] Fix linker host ld pour Clang ==="
+          echo "=== [PROACTIF 5/12] Fix linker host ld pour Clang ==="
           fix_host_ld || true
 
-          echo "=== [PROACTIF 6/11] Fix preventif yylloc dans dtc-lexer (kernel) ==="
+          echo "=== [PROACTIF 6/12] Fix preventif yylloc dans dtc-lexer (kernel) ==="
           for F in $(find kernel/samsung -path '*/scripts/dtc/*lexer*.c*' 2>/dev/null || true); do
             if grep -q '^YYLTYPE yylloc;' "$F"; then
               echo "[FIX-YYLLOC] $F" | tee -a "$HEAL_LOG"
@@ -329,10 +329,10 @@ jobs:
             fi
           done
 
-          echo "=== [PROACTIF 7/11] Fix Mali-400 core define (mali_200_regs.h) ==="
+          echo "=== [PROACTIF 7/12] Fix Mali-400 core define (mali_200_regs.h) ==="
           fix_mali400
 
-          echo "=== [PROACTIF 8/11] Fix outil 'size' bloque par PATH Soong (kernel zImage) ==="
+          echo "=== [PROACTIF 8/12] Fix outil 'size' bloque par PATH Soong (kernel zImage) ==="
           fix_path_tool size || true
           COMP_MK="kernel/samsung/golden/arch/arm/boot/compressed/Makefile"
           if [ -f "$COMP_MK" ]; then
@@ -340,7 +340,7 @@ jobs:
             grep -nE 'KBSS_SZ|size ' "$COMP_MK" | head -n 10 || true
           fi
 
-          echo "=== [PROACTIF 9/11] Fix recherche des modules noyau .ko dans kernel.mk ==="
+          echo "=== [PROACTIF 9/12] Fix recherche des modules noyau .ko dans kernel.mk ==="
           python3 - << 'PYMOD' | tee -a "$HEAL_LOG"
           import os, re
           p = "vendor/lineage/build/tasks/kernel.mk"
@@ -364,7 +364,7 @@ jobs:
           PYMOD
           grep -n 'all_modules' vendor/lineage/build/tasks/kernel.mk 2>/dev/null | head -n 10 || true
 
-          echo "=== [PROACTIF 10/11] Fix cast BINDER_IPC_32BIT int->void* (IPCThreadState.cpp & Parcel.cpp) ==="
+          echo "=== [PROACTIF 10/12] Fix cast BINDER_IPC_32BIT int->void* (IPCThreadState.cpp & Parcel.cpp) ==="
           IPC_CPP="frameworks/native/libs/binder/IPCThreadState.cpp"
           if [ -f "$IPC_CPP" ]; then
             sed -i \
@@ -380,11 +380,10 @@ jobs:
             echo "[FIX-BINDER32] Patched $PARCEL_CPP:2318" | tee -a "$HEAL_LOG"
           fi
 
-          echo "=== [PROACTIF 11/11] Migration vers un sepolicy/vendor/ minimal propre (Android 13) ==="
+          echo "=== [PROACTIF 11/12] Migration vers un sepolicy/vendor/ minimal propre (Android 13) ==="
           python3 - << 'PYSE_PRO' | tee -a "$HEAL_LOG"
           import glob, os, re
 
-          # 1) Desactive les anciennes variables SEPOLICY (copie Android 5/6 incompatible)
           sepolicy_vars = (
               "BOARD_SEPOLICY_DIRS",
               "BOARD_SEPOLICY_UNION",
@@ -419,7 +418,6 @@ jobs:
                       f.writelines(new_lines)
           print(f"[FIX-SEPOLICY] Lignes SEPOLICY legacy desactivees: {disabled}")
 
-          # 2) Indexe tous les types SELinux deja definis dans Android 13 / LineageOS 20.0
           core_types = set()
           for g in ["system/sepolicy/public/*.te", "system/sepolicy/private/*.te", "system/sepolicy/vendor/*.te", "device/lineage/sepolicy/**/*.te"]:
               for p in glob.glob(g, recursive=True):
@@ -433,7 +431,6 @@ jobs:
                       pass
           print(f"[FIX-SEPOLICY] Types core indexes: {len(core_types)}")
 
-          # 3) Indexe les chemins deja etiquetes dans les file_contexts systeme
           core_fc_paths = set()
           for g in ["system/sepolicy/private/file_contexts", "system/sepolicy/vendor/file_contexts", "device/lineage/sepolicy/**/file_contexts"]:
               for p in glob.glob(g, recursive=True):
@@ -447,7 +444,6 @@ jobs:
                   except OSError:
                       pass
 
-          # 4) Genere un sepolicy/vendor/ minimal propre avec uniquement les types materiels absents d'AOSP
           legacy_dev_te = "device/samsung/golden/sepolicy/device.te"
           legacy_fc = "device/samsung/golden/sepolicy/file_contexts"
           vendor_dir = "device/samsung/golden/sepolicy/vendor"
@@ -487,7 +483,6 @@ jobs:
                   f.writelines(fc_lines)
               print(f"[FIX-SEPOLICY] file_contexts minimal genere ({len(fc_lines)} entrees /dev)")
 
-          # 5) Active uniquement le nouveau dossier sepolicy/vendor/ propre
           board_cfg = "device/samsung/golden/BoardConfig.mk"
           if custom_types and os.path.isfile(board_cfg):
               with open(board_cfg, "a", encoding="utf-8") as f:
@@ -495,7 +490,6 @@ jobs:
                   f.write("BOARD_VENDOR_SEPOLICY_DIRS += device/samsung/golden/sepolicy/vendor\n")
               print(f"[FIX-SEPOLICY] BOARD_VENDOR_SEPOLICY_DIRS += {vendor_dir} ajoute dans {board_cfg}")
 
-          # 6) Filet de securite si un ancien .te etait encore inclus ailleurs
           seen = set()
           dup_fixed = 0
           for p in sorted(glob.glob("device/samsung/golden/sepolicy/*.te")):
@@ -524,6 +518,49 @@ jobs:
                       f.writelines(new_lines)
           print(f"[FIX-SEPOLICY] Filet securite (dup types + unconfined_domain): {dup_fixed}")
           PYSE_PRO
+
+          echo "=== [PROACTIF 12/12] Fix scripts init *.rc pour host_init_verifier (Android 13) ==="
+          sed -n '500,512p' device/samsung/golden/rootdir/init.samsunggolden.rc 2>/dev/null || true
+          sed -n '10,22p' device/samsung/golden/rootdir/init.samsunggolden.usb.rc 2>/dev/null || true
+          python3 - << 'PYRC' | tee -a "$HEAL_LOG"
+          import glob, re, shlex
+          for p in sorted(glob.glob("device/samsung/golden/rootdir/*.rc")):
+              with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                  lines = f.readlines()
+              new_lines = []
+              changed = False
+              for idx, line in enumerate(lines, 1):
+                  m_cap = re.match(r"^(\s*)capability(\s+.*)$", line)
+                  if m_cap:
+                      fixed_line = f"{m_cap.group(1)}capabilities{m_cap.group(2)}\n"
+                      print(f"[FIX-RC-CAP] {p}:{idx}: {line.strip()} -> {fixed_line.strip()}")
+                      new_lines.append(fixed_line)
+                      changed = True
+                      continue
+                  s = line.strip()
+                  if s.startswith("write ") and not s.startswith("#"):
+                      try:
+                          toks = shlex.split(s, comments=False)
+                      except ValueError:
+                          toks = s.split()
+                      if len(toks) > 3:
+                          indent = line[:len(line) - len(line.lstrip())]
+                          val = " ".join(toks[2:])
+                          fixed_line = f'{indent}write {toks[1]} "{val}"\n'
+                          print(f"[FIX-RC-WRITE-QUOTE] {p}:{idx}: {s} -> {fixed_line.strip()}")
+                          new_lines.append(fixed_line)
+                          changed = True
+                          continue
+                      elif len(toks) < 3:
+                          print(f"[FIX-RC-WRITE-DROP] {p}:{idx}: {s}")
+                          new_lines.append("# [FIX-RC-WRITE] " + line)
+                          changed = True
+                          continue
+                  new_lines.append(line)
+              if changed:
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.writelines(new_lines)
+          PYRC
 
           echo "=== Diagnostic SELinux noyau & cmdline ==="
           grep -rnE 'CONFIG_SECURITY_SELINUX' kernel/samsung/golden/arch/arm/configs/golden_defconfig 2>/dev/null || echo "(CONFIG_SECURITY_SELINUX absent)"
@@ -758,8 +795,20 @@ jobs:
               fi
             fi
 
-            # 9b. Autres erreurs de ligne SELinux dans device/samsung/
-            SE_FILES=$(grep -vE "Duplicate declaration of type|ERROR 'syntax error'" "$ERR_SRC" | grep -oP "device/samsung/[^:]+\.(te|contexts|file_contexts|rc):\d+" | sort -u || true)
+            # 9b. Erreurs host_init_verifier sur les scripts *.rc (format "...rc: <ligne>:")
+            RC_ERRS=$(grep -oP "host_init_verifier:\s+\Kdevice/samsung/[^:]+\.rc:\s*\d+" "$ERR_SRC" "$LOG_FILE" | tr -d ' ' | sort -u || true)
+            for LOC in $RC_ERRS; do
+              F=$(echo "$LOC" | cut -d: -f1)
+              L=$(echo "$LOC" | cut -d: -f2)
+              if [ -f "$F" ] && ! sed -n "${L}p" "$F" | grep -q 'AUTO-HEAL'; then
+                echo "[AUTO-HEAL-RC] Neutralisation ligne $L dans $F" | tee -a "$HEAL_LOG"
+                sed -i "${L}s/^/# [AUTO-HEAL] /" "$F"
+                FIXED=1
+              fi
+            done
+
+            # 9c. Autres erreurs de ligne SELinux (.te / .contexts uniquement)
+            SE_FILES=$(grep -vE "Duplicate declaration of type|ERROR 'syntax error'|host_init_verifier" "$ERR_SRC" | grep -oP "device/samsung/[^:]+\.(te|contexts|file_contexts):\d+" | sort -u || true)
             for LOC in $SE_FILES; do
               F=$(echo "$LOC" | cut -d: -f1)
               L=$(echo "$LOC" | cut -d: -f2)
