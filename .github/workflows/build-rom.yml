@@ -380,31 +380,125 @@ jobs:
             echo "[FIX-BINDER32] Patched $PARCEL_CPP:2318" | tee -a "$HEAL_LOG"
           fi
 
-          echo "=== [PROACTIF 11/11] Suppression des declarations SELinux 'type' deja definies dans Android 13 ==="
+          echo "=== [PROACTIF 11/11] Migration vers un sepolicy/vendor/ minimal propre (Android 13) ==="
           python3 - << 'PYSE_PRO' | tee -a "$HEAL_LOG"
-          import glob, re
+          import glob, os, re
+
+          # 1) Desactive les anciennes variables SEPOLICY (copie Android 5/6 incompatible)
+          sepolicy_vars = (
+              "BOARD_SEPOLICY_DIRS",
+              "BOARD_SEPOLICY_UNION",
+              "BOARD_VENDOR_SEPOLICY_DIRS",
+              "BOARD_PLAT_PRIVATE_SEPOLICY_DIR",
+              "BOARD_PLAT_PUBLIC_SEPOLICY_DIR",
+              "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS",
+              "SYSTEM_EXT_PUBLIC_SEPOLICY_DIRS",
+              "PRODUCT_PRIVATE_SEPOLICY_DIRS",
+              "PRODUCT_PUBLIC_SEPOLICY_DIRS",
+          )
+          var_re = re.compile(r"^\s*(" + "|".join(sepolicy_vars) + r")\s*[:+]?=")
+          disabled = 0
+          for p in sorted(glob.glob("device/samsung/**/*.mk", recursive=True) + glob.glob("vendor/samsung/**/*.mk", recursive=True)):
+              with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                  lines = f.readlines()
+              new_lines = []
+              in_block = False
+              changed = False
+              for line in lines:
+                  stripped = line.strip()
+                  if in_block or var_re.match(line):
+                      print(f"[FIX-DISABLE-SEPOLICY] {p}: {stripped}")
+                      new_lines.append("# [FIX-DISABLE-SEPOLICY] " + line)
+                      changed = True
+                      disabled += 1
+                      in_block = stripped.endswith("\\")
+                      continue
+                  new_lines.append(line)
+              if changed:
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.writelines(new_lines)
+          print(f"[FIX-SEPOLICY] Lignes SEPOLICY legacy desactivees: {disabled}")
+
+          # 2) Indexe tous les types SELinux deja definis dans Android 13 / LineageOS 20.0
           core_types = set()
-          core_globs = [
-              "system/sepolicy/public/*.te",
-              "system/sepolicy/private/*.te",
-              "system/sepolicy/vendor/*.te",
-              "device/lineage/sepolicy/**/*.te",
-          ]
-          type_re = re.compile(r"^\s*type\s+([a-zA-Z0-9_]+)\s*[,;]")
-          for g in core_globs:
+          for g in ["system/sepolicy/public/*.te", "system/sepolicy/private/*.te", "system/sepolicy/vendor/*.te", "device/lineage/sepolicy/**/*.te"]:
               for p in glob.glob(g, recursive=True):
                   try:
                       with open(p, "r", encoding="utf-8", errors="ignore") as f:
                           for line in f:
-                              m = type_re.match(line)
+                              m = re.match(r"^\s*type\s+([a-zA-Z0-9_]+)\s*[,;]", line)
                               if m:
                                   core_types.add(m.group(1))
                   except OSError:
                       pass
-          print(f"[FIX-SEPOLICY] {len(core_types)} types SELinux core indexes")
-          fixed = 0
+          print(f"[FIX-SEPOLICY] Types core indexes: {len(core_types)}")
+
+          # 3) Indexe les chemins deja etiquetes dans les file_contexts systeme
+          core_fc_paths = set()
+          for g in ["system/sepolicy/private/file_contexts", "system/sepolicy/vendor/file_contexts", "device/lineage/sepolicy/**/file_contexts"]:
+              for p in glob.glob(g, recursive=True):
+                  try:
+                      with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                          for line in f:
+                              s = line.strip()
+                              if not s or s.startswith("#"):
+                                  continue
+                              core_fc_paths.add(s.split()[0])
+                  except OSError:
+                      pass
+
+          # 4) Genere un sepolicy/vendor/ minimal propre avec uniquement les types materiels absents d'AOSP
+          legacy_dev_te = "device/samsung/golden/sepolicy/device.te"
+          legacy_fc = "device/samsung/golden/sepolicy/file_contexts"
+          vendor_dir = "device/samsung/golden/sepolicy/vendor"
+          os.makedirs(vendor_dir, exist_ok=True)
+
+          custom_types = set()
+          dev_te_lines = ["# Clean minimal vendor device types for GT-I8190 (auto-generated)\n"]
+          if os.path.isfile(legacy_dev_te):
+              with open(legacy_dev_te, "r", encoding="utf-8", errors="ignore") as f:
+                  for line in f:
+                      m = re.match(r"^\s*type\s+([a-zA-Z0-9_]+)\s*,\s*dev_type(\s*,\s*mlstrustedobject)?\s*;\s*$", line)
+                      if m:
+                          tname = m.group(1)
+                          extra = ", mlstrustedobject" if m.group(2) else ""
+                          if tname not in core_types and tname not in custom_types:
+                              custom_types.add(tname)
+                              dev_te_lines.append(f"type {tname}, dev_type{extra};\n")
+          with open(os.path.join(vendor_dir, "device.te"), "w", encoding="utf-8") as f:
+              f.writelines(dev_te_lines)
+          print(f"[FIX-SEPOLICY] device.te minimal genere ({len(custom_types)} types custom)")
+
+          fc_lines = []
+          seen_fc = set()
+          if os.path.isfile(legacy_fc) and custom_types:
+              fc_re = re.compile(r"^(/dev/[a-zA-Z0-9_./*\-\[\]()?+\\]+)\s+u:object_r:([a-zA-Z0-9_]+):s0\s*$")
+              with open(legacy_fc, "r", encoding="utf-8", errors="ignore") as f:
+                  for line in f:
+                      s = line.strip()
+                      m = fc_re.match(s)
+                      if m:
+                          dev_path, tname = m.group(1), m.group(2)
+                          if tname in custom_types and dev_path not in core_fc_paths and dev_path not in seen_fc:
+                              seen_fc.add(dev_path)
+                              fc_lines.append(f"{dev_path}\tu:object_r:{tname}:s0\n")
+          if fc_lines:
+              with open(os.path.join(vendor_dir, "file_contexts"), "w", encoding="utf-8") as f:
+                  f.writelines(fc_lines)
+              print(f"[FIX-SEPOLICY] file_contexts minimal genere ({len(fc_lines)} entrees /dev)")
+
+          # 5) Active uniquement le nouveau dossier sepolicy/vendor/ propre
+          board_cfg = "device/samsung/golden/BoardConfig.mk"
+          if custom_types and os.path.isfile(board_cfg):
+              with open(board_cfg, "a", encoding="utf-8") as f:
+                  f.write("\n# Clean Android 13 minimal vendor sepolicy (auto-generated)\n")
+                  f.write("BOARD_VENDOR_SEPOLICY_DIRS += device/samsung/golden/sepolicy/vendor\n")
+              print(f"[FIX-SEPOLICY] BOARD_VENDOR_SEPOLICY_DIRS += {vendor_dir} ajoute dans {board_cfg}")
+
+          # 6) Filet de securite si un ancien .te etait encore inclus ailleurs
           seen = set()
-          for p in sorted(glob.glob("device/samsung/**/sepolicy/**/*.te", recursive=True) + glob.glob("device/samsung/**/sepolicy/*.te", recursive=True)):
+          dup_fixed = 0
+          for p in sorted(glob.glob("device/samsung/golden/sepolicy/*.te")):
               if p in seen:
                   continue
               seen.add(p)
@@ -413,19 +507,27 @@ jobs:
               new_lines = []
               changed = False
               for line in lines:
-                  m = type_re.match(line)
+                  if re.match(r"^\s*unconfined_domain\s*\(", line):
+                      new_lines.append("# [FIX-OLD-MACRO] " + line)
+                      changed = True
+                      dup_fixed += 1
+                      continue
+                  m = re.match(r"^\s*type\s+([a-zA-Z0-9_]+)\s*[,;]", line)
                   if m and m.group(1) in core_types:
-                      print(f"[FIX-DUP-TYPE] {p}: {line.strip()}")
                       new_lines.append("# [FIX-DUP-TYPE] " + line)
                       changed = True
-                      fixed += 1
+                      dup_fixed += 1
                       continue
                   new_lines.append(line)
               if changed:
                   with open(p, "w", encoding="utf-8") as f:
                       f.writelines(new_lines)
-          print(f"[FIX-SEPOLICY] Total declarations type dupliquees neutralisees: {fixed}")
+          print(f"[FIX-SEPOLICY] Filet securite (dup types + unconfined_domain): {dup_fixed}")
           PYSE_PRO
+
+          echo "=== Diagnostic SELinux noyau & cmdline ==="
+          grep -rnE 'CONFIG_SECURITY_SELINUX' kernel/samsung/golden/arch/arm/configs/golden_defconfig 2>/dev/null || echo "(CONFIG_SECURITY_SELINUX absent)"
+          grep -rnE 'BOARD_KERNEL_CMDLINE' device/samsung/golden/ 2>/dev/null || true
 
           source build/envsetup.sh
           breakfast golden userdebug
@@ -617,8 +719,8 @@ jobs:
               done
             fi
 
-            # 9a. Duplicate declaration of type SELinux (ignore le decalage de ligne de checkpolicy)
-            if grep -q "Duplicate declaration of type" "$ERR_SRC" "$LOG_FILE"; then
+            # 9a. Duplicate declaration / syntax error SELinux (ignore le decalage de ligne de checkpolicy)
+            if grep -qE "Duplicate declaration of type|ERROR 'syntax error'|multiple specifications" "$ERR_SRC" "$LOG_FILE"; then
               python3 - << 'PYSE_HEAL' | tee -a "$HEAL_LOG"
           import re
           for err_path in ["/mnt/lineage/out/error.log", "/tmp/bacon.log"]:
@@ -628,28 +730,28 @@ jobs:
               except OSError:
                   continue
               for i, line in enumerate(lines):
-                  m = re.match(r"^(device/samsung/[^:]+\.te):(\d+):ERROR 'Duplicate declaration of type'", line)
+                  m = re.match(r"^(device/samsung/[^:]+\.(?:te|file_contexts|contexts)):(\d+):(?:\s*ERROR|\s*Multiple)", line)
                   if m:
-                      te_file = m.group(1)
-                      for j in range(i + 1, min(i + 5, len(lines))):
-                          tm = re.match(r"^\s*(type\s+[a-zA-Z0-9_]+\s*[,;].*)$", lines[j])
-                          if tm:
-                              stmt = tm.group(1).strip()
-                              with open(te_file, "r", encoding="utf-8", errors="ignore") as tf:
-                                  tlines = tf.readlines()
-                              new_tlines = []
-                              changed = False
-                              for tl in tlines:
-                                  if tl.strip() == stmt:
-                                      print(f"[AUTO-HEAL-SE] Neutralisation duplicate dans {te_file}: {stmt}")
-                                      new_tlines.append("# [AUTO-HEAL] " + tl)
-                                      changed = True
-                                  else:
-                                      new_tlines.append(tl)
-                              if changed:
-                                  with open(te_file, "w", encoding="utf-8") as tf:
-                                      tf.writelines(new_tlines)
-                              break
+                      se_file = m.group(1)
+                      for j in range(i + 1, min(i + 4, len(lines))):
+                          stmt = lines[j].strip()
+                          if not stmt or stmt.startswith("#") or stmt.startswith("checkpolicy:"):
+                              continue
+                          with open(se_file, "r", encoding="utf-8", errors="ignore") as tf:
+                              tlines = tf.readlines()
+                          new_tlines = []
+                          changed = False
+                          for tl in tlines:
+                              if tl.strip() == stmt:
+                                  print(f"[AUTO-HEAL-SE] Neutralisation dans {se_file}: {stmt}")
+                                  new_tlines.append("# [AUTO-HEAL] " + tl)
+                                  changed = True
+                              else:
+                                  new_tlines.append(tl)
+                          if changed:
+                              with open(se_file, "w", encoding="utf-8") as tf:
+                                  tf.writelines(new_tlines)
+                          break
           PYSE_HEAL
               if tail -n 15 "$HEAL_LOG" | grep -q 'AUTO-HEAL-SE'; then
                 FIXED=1
@@ -657,7 +759,7 @@ jobs:
             fi
 
             # 9b. Autres erreurs de ligne SELinux dans device/samsung/
-            SE_FILES=$(grep -v "Duplicate declaration of type" "$ERR_SRC" | grep -oP "device/samsung/[^:]+\.(te|contexts|rc):\d+" | sort -u || true)
+            SE_FILES=$(grep -vE "Duplicate declaration of type|ERROR 'syntax error'" "$ERR_SRC" | grep -oP "device/samsung/[^:]+\.(te|contexts|file_contexts|rc):\d+" | sort -u || true)
             for LOC in $SE_FILES; do
               F=$(echo "$LOC" | cut -d: -f1)
               L=$(echo "$LOC" | cut -d: -f2)
@@ -669,8 +771,8 @@ jobs:
             done
 
             # 10. Types SELinux inconnus
-            SE_TARGET=$(ls device/samsung/*/sepolicy/device.te 2>/dev/null | head -n 1 || true)
-            if [ -n "$SE_TARGET" ]; then
+            SE_TARGET="device/samsung/golden/sepolicy/vendor/device.te"
+            if [ -f "$SE_TARGET" ]; then
               UNKNOWN_TYPES=$(grep -oP "(?:ERROR 'unknown type |type )\K[a-zA-Z0-9_-]+(?='| is not defined)" "$ERR_SRC" "$LOG_FILE" | grep -v "^reqd_mask_type$" | sort -u || true)
               for T in $UNKNOWN_TYPES; do
                 if ! grep -qFw "type $T" "$SE_TARGET"; then
